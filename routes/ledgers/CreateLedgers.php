@@ -33,15 +33,29 @@ try {
      */
     $requiredFields = ['supplier_name', 'supplier_number', 'wht_status'];
     foreach ($requiredFields as $field) {
-        if (!isset($data[$field]) || trim($data[$field]) === '') {
+        if (!isset($data[$field]) || trim((string) $data[$field]) === '') {
             throw new Exception("Field '{$field}' is required.", 400);
         }
     }
 
     // Clean inputs
-    $supplier_name   = trim($data['supplier_name']);
-    $supplier_number = trim($data['supplier_number']);
-    $wht_status      = trim($data['wht_status']); // e.g. Yes / No / Exempt
+    $supplier_name   = trim((string) $data['supplier_name']);
+    $supplier_number = trim((string) $data['supplier_number']);
+    $wht_status      = trim((string) $data['wht_status']);
+
+    if (!preg_match('/^\d+$/', $supplier_number)) {
+        throw new Exception("Supplier number must contain digits only.", 400);
+    }
+
+    // Compare decimal strings to avoid integer overflow on very long input.
+    $digits = ltrim($supplier_number, '0');
+    if (strlen($digits) > 10 || (strlen($digits) === 10 && strcmp($digits, '2147483647') > 0)) {
+        throw new Exception("Supplier number must not exceed 2147483647.", 400);
+    }
+
+    if (!in_array($wht_status, ['0.00%', '2.00%', '5.00%', '7.50%'], true)) {
+        throw new Exception("Invalid VAT / WHT status. Select a supported status.", 400);
+    }
 
     /**
      * Duplicate check

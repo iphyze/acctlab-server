@@ -52,6 +52,10 @@ $routes = [
     '/procurement/notifications' => 'routes/procurement/notifications.php',
     '/procurement/dashboard' => 'routes/procurement/dashboard/overview.php',
     '/procurement/search/global' => 'routes/procurement/search/global.php',
+    '/procurement/reports/document-audit/preview' => 'routes/procurement/reports/documentAuditPreview.php',
+    '/procurement/reports/document-audit/export' => 'routes/procurement/reports/documentAuditExport.php',
+    '/procurement/reports/document-audit/jobs' => 'routes/procurement/reports/documentAuditJobs.php',
+    '/procurement/reports/document-audit/jobs/download' => 'routes/procurement/reports/documentAuditJobDownload.php',
     '/procurement/reports/supplier-activity' => 'routes/procurement/reports/supplierActivity.php',
     '/procurement/reports/supplier-activity/export' => 'routes/procurement/reports/supplierActivityExport.php',
     '/procurement/reports/supplier-options' => 'routes/procurement/reports/supplierOptions.php',
@@ -342,6 +346,10 @@ $routes = [
     '/bank-recon/rule-profiles' => 'routes/bank-recon/ruleProfiles.php',
 
     // Reports
+    '/reports/document-audit/preview' => 'routes/reports/documentAuditPreview.php',
+    '/reports/document-audit/export' => 'routes/reports/documentAuditExport.php',
+    '/reports/document-audit/jobs' => 'routes/reports/documentAuditJobs.php',
+    '/reports/document-audit/jobs/download' => 'routes/reports/documentAuditJobDownload.php',
     '/reports/paymentStatus' => 'routes/reports/paymentStatus.php',
     '/reports/paymentStatusBar' => 'routes/reports/paymentStatusBar.php',
     '/reports/scumlReport' => 'routes/reports/scumlReport.php',

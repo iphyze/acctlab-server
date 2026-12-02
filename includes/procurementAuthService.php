@@ -253,6 +253,7 @@ function procurementSeedAccessControl(mysqli $conn): void
         ['documents.view', 'View purchase documents', 'View, preview and download documents attached to procurement purchases.', 'Purchase Documents', 3010, 1, 1],
         ['documents.manage', 'Manage purchase documents', 'Upload additional documents and create replacement versions for procurement purchases.', 'Purchase Documents', 3020, 1, 1],
         ['documents.configure', 'Configure purchase documents', 'Change purchase-document file type and size configuration.', 'Purchase Documents', 3030, 0, 0],
+        ['documents.audit_export', 'Document Audit & Export', 'Preview and export procurement supporting documents for an audit period.', 'Purchase Documents', 3040, 0, 0],
 
         ['users.view', 'View full user records', 'View procurement user records in the super-admin user-management area.', 'User management', 40, 0, 0],
         ['users.create', 'Create users', 'Create new procurement users.', 'User management', 50, 0, 0],

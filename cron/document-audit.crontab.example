@@ -1,0 +1,5 @@
+# Run with the same Unix account and PHP version as the application.
+# Replace both absolute paths with your actual deployment paths.
+# The worker holds a non-blocking flock in DOCUMENT_AUDIT_JOB_DIR itself.
+# Redirect output to a private log outside all document roots; rotate it.
+* * * * * /usr/bin/php /home/ACCOUNT/path/to/api/cron/processDocumentAuditJobs.php >> /home/ACCOUNT/private-audit-worker.log 2>&1

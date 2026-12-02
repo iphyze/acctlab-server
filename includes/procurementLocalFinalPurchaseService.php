@@ -504,6 +504,18 @@ function procurementLocalFinalValidateStatus(mixed $value, array $allowed, strin
     throw new RuntimeException($label . ' is invalid.', 400);
 }
 
+/** Accept user-entered material types and keep the original predefined labels canonical. */
+function procurementLocalFinalValidateMaterialType(mixed $value): string
+{
+    $candidate = procurementLocalFinalRequiredText(['material_type' => $value], 'material_type', 'Material Type', 255);
+    foreach (PROCUREMENT_LOCAL_FINAL_MATERIAL_TYPES as $materialType) {
+        if (strcasecmp($candidate, $materialType) === 0) {
+            return $materialType;
+        }
+    }
+    return $candidate;
+}
+
 function procurementLocalFinalBuildPayload(mysqli $conn, array $data): array
 {
     [$purchaseNumber, $purchaseNumberNormalized] = procurementLocalFinalNormalizePurchaseNumber(
@@ -555,11 +567,7 @@ function procurementLocalFinalBuildPayload(mysqli $conn, array $data): array
         'purchase_number' => $purchaseNumber,
         'purchase_number_normalized' => $purchaseNumberNormalized,
         'grn_ref' => procurementLocalFinalRequiredText($data, 'grn_ref', 'GRN REF', 120),
-        'material_type' => procurementLocalFinalValidateStatus(
-            $data['material_type'] ?? '',
-            PROCUREMENT_LOCAL_FINAL_MATERIAL_TYPES,
-            'Material Type'
-        ),
+        'material_type' => procurementLocalFinalValidateMaterialType($data['material_type'] ?? ''),
         'project_id' => $project['id'],
         'project_code' => $project['code'],
         'project_name' => $project['name'],
@@ -946,11 +954,7 @@ function procurementLocalFinalCreateSupplierFundRequest(mysqli $conn, array $pur
     $invoiceMonth = date('M-Y', strtotime((string) $purchase['invoice_date']));
     $purchaseMonth = date('M-Y', strtotime((string) $purchase['purchase_date']));
     $remark = trim((string) ($purchase['remark'] ?? ''));
-    $materialType = procurementLocalFinalValidateStatus(
-        $purchase['material_type'] ?? '',
-        PROCUREMENT_LOCAL_FINAL_MATERIAL_TYPES,
-        'Material Type'
-    );
+    $materialType = procurementLocalFinalValidateMaterialType($purchase['material_type'] ?? '');
     $description = procurementLocalFinalSubstring($materialType, 255);
     $note = 'ProcureDesk GRN REF: ' . (string) $purchase['grn_ref'];
     if ($remark !== '') {
@@ -1206,11 +1210,7 @@ function procurementLocalFinalCreateCompassFundRequest(mysqli $conn, array $purc
     $approvalDateRow = $conn->query('SELECT CURRENT_DATE() AS approval_date')->fetch_assoc();
     $approvalDate = (string) ($approvalDateRow['approval_date'] ?? date('Y-m-d'));
     $remark = trim((string) ($purchase['remark'] ?? ''));
-    $materialType = procurementLocalFinalValidateStatus(
-        $purchase['material_type'] ?? '',
-        PROCUREMENT_LOCAL_FINAL_MATERIAL_TYPES,
-        'Material Type'
-    );
+    $materialType = procurementLocalFinalValidateMaterialType($purchase['material_type'] ?? '');
     $note = 'ProcureDesk GRN REF: ' . (string) $purchase['grn_ref'];
     if ($remark !== '') {
         $note .= ' | ' . $remark;
@@ -2221,11 +2221,7 @@ function procurementSyncLocalFinalPurchaseFromSupplierRequest(
 
     $project = procurementLocalFinalResolveProject($conn, ['project_code' => (string) $row['project_code']]);
     $supplier = procurementLocalFinalResolveSupplier($conn, ['supplier_ledger' => (string) $row['supplier_id']]);
-    $materialType = procurementLocalFinalValidateStatus(
-        (string) $row['description'],
-        PROCUREMENT_LOCAL_FINAL_MATERIAL_TYPES,
-        'Material Type'
-    );
+    $materialType = procurementLocalFinalValidateMaterialType((string) $row['description']);
 
     $subtotalCents = procurementLocalFinalMoneyToCents($row['net_value'], 'Purchase Subtotal', false);
     $discountCents = procurementLocalFinalMoneyToCents($row['discount'], 'Purchase Discount');
@@ -2585,11 +2581,7 @@ function procurementLocalFinalCreateRevisionSupplierFundRequest(
     $purchaseMonth = date('M-Y', strtotime((string) $purchase['purchase_date']));
     $supplierLedger = (int) $purchase['supplier_ledger'];
     $description = procurementLocalFinalSubstring(
-        procurementLocalFinalValidateStatus(
-            $purchase['material_type'] ?? '',
-            PROCUREMENT_LOCAL_FINAL_MATERIAL_TYPES,
-            'Material Type'
-        ) . ' paid revision',
+        procurementLocalFinalValidateMaterialType($purchase['material_type'] ?? '') . ' paid revision',
         255
     );
     $note = procurementLocalFinalSubstring(
@@ -2671,11 +2663,7 @@ function procurementLocalFinalCreateRevisionCompassFundRequest(
     $approvalDateRow = $conn->query('SELECT CURRENT_DATE() AS approval_date')->fetch_assoc();
     $approvalDate = (string) ($approvalDateRow['approval_date'] ?? date('Y-m-d'));
     $description = procurementLocalFinalSubstring(
-        procurementLocalFinalValidateStatus(
-            $purchase['material_type'] ?? '',
-            PROCUREMENT_LOCAL_FINAL_MATERIAL_TYPES,
-            'Material Type'
-        ) . ' paid revision',
+        procurementLocalFinalValidateMaterialType($purchase['material_type'] ?? '') . ' paid revision',
         255
     );
     $note = procurementLocalFinalSubstring(
