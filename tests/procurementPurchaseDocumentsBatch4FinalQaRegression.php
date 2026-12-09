@@ -12,7 +12,7 @@ $storage = $read('includes/procurementDocumentStorageService.php');
 $account = $read('includes/accountProcurementDocumentService.php');
 $cleanup = $read('cron/cleanupProcurementDocumentUploads.php');
 $verifier = $read('cron/verifyProcurementPurchaseDocumentsFinalQa.php');
-$migration = $read('database/20260904_procurement_purchase_documents_r2_foundation.sql');
+$migration = $read('database/old/20260904_procurement_purchase_documents_r2_foundation.sql');
 $procuredeskAccess = $read('routes/procurement/documents/accessUrl.php');
 $accountAccess = $read('routes/request/procurement-documents/accessUrl.php');
 
@@ -27,8 +27,8 @@ $checks = [
         && str_contains($storage, 'procurementDocumentR2Head($storageKey, 410)')
         && str_contains($storage, 'Upload a replacement version to restore access.'),
     'procuredesk_and_acctlab_share_the_hardened_read_path' =>
-        str_contains($storage, 'return procurementDocumentPrepareAccessUrl($document, $mode);')
-        && str_contains($account, 'return procurementDocumentPrepareAccessUrl($document, $mode);')
+        str_contains($storage, 'return procurementDocumentPrepareAccessUrl($document, $mode, $content);')
+        && str_contains($account, 'return procurementDocumentPrepareAccessUrl($document, $mode, $content);')
         && str_contains($procuredeskAccess, 'procurementDocumentAccessUrl')
         && str_contains($accountAccess, 'accountProcurementDocumentAccessUrl'),
     'failed_presign_and_expired_uploads_are_recoverable' =>

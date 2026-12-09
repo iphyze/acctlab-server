@@ -10,7 +10,8 @@ $read = static function (string $path) use ($root): string {
 
 $index = $read('index.php');
 $service = $read('includes/procurementDocumentStorageService.php');
-$migration = $read('database/20260904_procurement_purchase_documents_r2_foundation.sql');
+$workflow = $read('includes/documentStorageWorkflowService.php');
+$migration = $read('database/old/20260904_procurement_purchase_documents_r2_foundation.sql');
 $auth = $read('includes/procurementAuthService.php');
 $listRoute = $read('routes/procurement/documents/index.php');
 $intentRoute = $read('routes/procurement/documents/uploadIntent.php');
@@ -56,7 +57,7 @@ $checks = [
         && str_contains($service, "'fx_final_purchase' => 'payments.fx_final.view'")
         && str_contains($service, "'fx_advance_purchase' => 'payments.fx_advance.view'"),
     'private_direct_r2_upload_uses_short_lived_content_type_bound_presigned_put' =>
-        (bool) preg_match("/procurementDocumentPresignR2\\(\\s*'PUT'/", $service)
+        (bool) preg_match("/procurementDocumentPresignR2\\(\\s*'PUT'/", $workflow) && str_contains($service, 'documentWorkflowIntent($config')
         && str_contains($service, "'Content-Type' => strtolower(trim(\$contentType))")
         && str_contains($service, "'X-Amz-Expires'")
         && str_contains($service, "'UNSIGNED-PAYLOAD'")

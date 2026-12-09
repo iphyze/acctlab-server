@@ -16,7 +16,7 @@ $rows=[$row,$missing];
 $summary=['criteria'=>$criteria,'timezone'=>'Africa/Lagos','generated_at_utc'=>'2026-12-02T12:00:00+00:00','matched_documents'=>2,'exported_documents'=>1,'unavailable_documents'=>1,'outcome'=>'PARTIAL'];
 $entries=documentAuditReportWorkbookEntries($rows,'Document Register'); $sheet=$entries['xl/worksheets/sheet1.xml'];
 reportCheck(count($entries)===6 && isset($entries['[Content_Types].xml'],$entries['_rels/.rels'],$entries['xl/workbook.xml'],$entries['xl/styles.xml']),'OOXML package parts present');
-reportCheck(str_contains($sheet,'<dimension ref="A1:W3"/>') && str_contains($sheet,'<autoFilter ref="A1:W3"/>'),'Correct populated range and filter');
+reportCheck(str_contains($sheet,'<dimension ref="A1:X3"/>') && str_contains($sheet,'<autoFilter ref="A1:X3"/>'),'Correct populated range and filter');
 reportCheck(str_contains($sheet,'xSplit="2" ySplit="1"') && str_contains($sheet,'topLeftCell="C2"'),'Frozen header and application/module');
 reportCheck(str_contains($sheet,'r="C2" s="2" t="inlineStr"') && str_contains($sheet,'9007199254740999'),'Large identifier preserved as exact text');
 reportCheck(str_contains($sheet,'>00017</t>') && str_contains($sheet,'>0012</t>'),'Leading zeros preserved');
@@ -31,7 +31,7 @@ reportCheck(!str_contains($sheet,'secret-key') && !str_contains($sheet,'secret-e
 $unavailable=documentAuditReportWorkbookEntries([$missing],'Unavailable Documents');
 reportCheck(str_contains($unavailable['xl/worksheets/sheet1.xml'],'missing.pdf') && !str_contains($unavailable['xl/worksheets/sheet1.xml'],'9007199254740999'),'Unavailable workbook contains only selected failed rows');
 $empty=documentAuditReportWorkbookEntries([],'Unavailable Documents');
-reportCheck(str_contains($empty['xl/worksheets/sheet1.xml'],'<autoFilter ref="A1:W1"/>') && !str_contains($empty['xl/worksheets/sheet1.xml'],'<row r="2"'),'Empty report has headings only');
+reportCheck(str_contains($empty['xl/worksheets/sheet1.xml'],'<autoFilter ref="A1:X1"/>') && !str_contains($empty['xl/worksheets/sheet1.xml'],'<row r="2"'),'Empty report has headings only');
 reportCheck(documentAuditReportColumnName(1)==='A' && documentAuditReportColumnName(26)==='Z' && documentAuditReportColumnName(27)==='AA','Column name conversion');
 $pdf=documentAuditReportPdf($summary,$rows);
 reportCheck(str_starts_with($pdf,'%PDF-1.4') && str_ends_with($pdf,"%%EOF\n"),'PDF header and end marker');

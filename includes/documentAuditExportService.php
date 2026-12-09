@@ -3,7 +3,7 @@
 declare(strict_types=1);
 require_once __DIR__ . '/documentAuditService.php';
 require_once __DIR__ . '/documentAuditReportService.php';
-require_once __DIR__ . '/procurementDocumentStorageService.php';
+require_once __DIR__ . '/documentStorageProviderService.php';
 
 // Interim HTTP limits. Batch 3 will supply a resumable worker for larger exports.
 const DOCUMENT_AUDIT_EXPORT_MAX_DOCUMENTS = 100;
@@ -15,7 +15,7 @@ function documentAuditExportSnapshot(mysqli $conn, array $criteria, string $sour
     documentAuditAuthorize($conn, $actorId, $source, $criteria['scope']);
     $zone = $criteria['scope'] === 'acctlab' ? '+01:00' : documentAuditProcurementTimezone();
     [$sql, $params] = documentAuditDiscoveryQuery($criteria, $zone, true);
-    // One bounded SELECT, independent of preview pagination. No R2 I/O inside a transaction.
+    // One bounded SELECT, independent of preview pagination. No storage I/O inside a transaction.
     $limit = DOCUMENT_AUDIT_EXPORT_MAX_DOCUMENTS + 1;
     $stmt = documentAuditExecute($conn, "SELECT * FROM ({$sql}) q ORDER BY application,module,owner_id,document_id LIMIT {$limit}", $params);
     try { $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC); } finally { $stmt->close(); }
@@ -93,14 +93,72 @@ function documentAuditExportMetadataStatus(array $row, int $size, array $headers
     return 'EXPORTED';
 }
 
-// GET only, using the existing private-bucket SigV4 service. Object keys never
-// originate from the caller. Download to disk with a strict per-object byte cap.
-function documentAuditExportRetrieve(array $row, string $path, float $deadline): string
+// Resolve a frozen document provider; only snapshots predating Batch 1 default to R2.
+function documentAuditExportProvider(array $row): string
 {
+    try { return DocumentStorageProviderService::providerForDocument($row); }
+    catch (RuntimeException) { return 'unknown'; }
+}
+
+// One lazy dispatcher per archive, so SharePoint can reuse its Graph token.
+function documentAuditExportRetriever(float $deadline): Closure
+{
+    $engine = null;
+    return static function(array $row,string $path,float $until) use (&$engine,$deadline): string {
+        return documentAuditExportRetrieve($row,$path,min($until,$deadline),
+            static function() use (&$engine,$deadline): DocumentStorageProviderService {
+                return $engine ??= new DocumentStorageProviderService(deadline:$deadline);
+            });
+    };
+}
+
+function documentAuditExportRetrieveSharePoint(array $row,string $path,float $deadline,callable $engine): string
+{
+    if (!documentAuditExportValidKey($row) || !is_string($row['storage_drive_id']??null) || $row['storage_drive_id']==='' ||
+        !is_string($row['storage_item_id']??null) || !preg_match('/^[A-Za-z0-9!_-]{1,255}$/D',$row['storage_item_id'])) return 'INVALID_STORAGE_KEY';
+    // SharePoint rows must have a verified, immutable recorded version; never silently accept a missing ETag.
+    if (!is_string($row['etag']??null) || $row['etag']==='') return 'INVALID_STORAGE_KEY';
+    if ((int)$row['file_size']<1) return 'SIZE_MISMATCH';
+    $file=fopen($path,'xb+');
+    if ($file===false) throw new RuntimeException('Unable to stage export.',503);
+    $status='RETRIEVAL_FAILED';
+    try {
+        try {
+            $engine()->downloadToStream($row,$file);
+            if (!fflush($file)) throw new DocumentStorageStagingException('Unable to flush export staging file.',503);
+            $status='EXPORTED';
+        } catch (DocumentStorageStagingException $error) {
+            throw $error; // Retry a failed local archive, not a purportedly missing remote file.
+        } catch (DocumentStorageIntegrityException $error) {
+            $status=$error->reason;
+        } catch (RuntimeException $error) {
+            // Only stable, non-sensitive status codes enter the manifest.
+            $status=match($error->getCode()) {
+                404,410=>'MISSING', 401,403=>'ACCESS_DENIED', 422=>'INVALID_STORAGE_KEY',
+                412=>'ETAG_MISMATCH', default=>'RETRIEVAL_FAILED',
+            };
+        }
+        if (microtime(true)>=$deadline) { $status='RETRIEVAL_FAILED'; throw new RuntimeException('Export timed out. Narrow the audit period.',503); }
+        return $status;
+    } finally {
+        fclose($file);
+        if ($status!=='EXPORTED' && is_file($path)) @unlink($path);
+    }
+}
+
+function documentAuditExportRetrieve(array $row, string $path, float $deadline, ?callable $engine = null): string
+{
+    if (microtime(true)>=$deadline) throw new RuntimeException('Export timed out. Narrow the audit period.',503);
+    $provider=documentAuditExportProvider($row);
+    if ($provider==='unknown') return 'INVALID_STORAGE_PROVIDER';
+    if ($provider==='sharepoint') return documentAuditExportRetrieveSharePoint($row,$path,$deadline,
+        $engine ?? static fn()=>new DocumentStorageProviderService(deadline:$deadline));
+    // Legacy and explicit R2 rows retain the existing direct signed GET implementation.
     if (!documentAuditExportValidKey($row)) { return 'INVALID_STORAGE_KEY'; }
     $remaining = (int) floor(($deadline - microtime(true)) * 1000);
     if ($remaining <= 0) { throw new RuntimeException('Export timed out. Narrow the audit period.', 503); }
-    $url = procurementDocumentPresignR2('GET', (string) $row['storage_key'], 120)['url'];
+    try { $url = procurementDocumentPresignR2('GET', (string) $row['storage_key'], 120)['url']; }
+    catch (RuntimeException) { return 'RETRIEVAL_FAILED'; }
     $file = fopen($path, 'xb');
     if ($file === false) { throw new RuntimeException('Unable to stage export.', 503); }
     $curl = null; $bytes = 0; $status = 0; $headers = []; $oversize = false; $writeFailed = false;
@@ -271,7 +329,7 @@ function documentAuditExportCsvCell(mixed $value): string
 
 function documentAuditExportCsv(array $rows): string
 {
-    $fields = ['application','module','document_id','owner_id','owner_state','reference','po_number','purchase_number','supplier','project_code','transaction_date','uploaded_at','uploaded_by_email','document_type','original_filename','version_number','status','file_size','download_status','zip_path'];
+    $fields = ['application','module','document_id','owner_id','owner_state','reference','po_number','purchase_number','supplier','project_code','transaction_date','uploaded_at','uploaded_by_email','document_type','original_filename','version_number','status','file_size','download_status','zip_path','storage_provider'];
     $stream = fopen('php://temp', 'w+b');
     fputcsv($stream, $fields, ',', '"', '');
     foreach ($rows as $row) {
@@ -281,6 +339,19 @@ function documentAuditExportCsv(array $rows): string
     return "\xEF\xBB\xBF" . $csv;
 }
 
+/** Strip internal identifiers before creating any report; record per-part provider counts. */
+function documentAuditExportManifestRow(array $row,string $status,array &$providers): array
+{
+    $row['download_status']=$status;
+    $row['zip_path']='';
+    $provider=$row['storage_provider']=documentAuditExportProvider($row);
+    $providers[$provider]??=['matched_documents'=>0,'exported_documents'=>0,'unavailable_documents'=>0];
+    ++$providers[$provider]['matched_documents'];
+    ++$providers[$provider][$status==='EXPORTED'?'exported_documents':'unavailable_documents'];
+    unset($row['storage_key'],$row['etag'],$row['document_group_uuid'],$row['storage_drive_id'],$row['storage_item_id']);
+    return $row;
+}
+
 /** Shared archive engine; caller owns directory lifecycle and authorizes snapshot. */
 function documentAuditExportBuild(array $rows, array $criteria, string $dir, callable $retrieve, float $deadline): array
 {
@@ -288,15 +359,13 @@ function documentAuditExportBuild(array $rows, array $criteria, string $dir, cal
     $zipPath = $dir . '/export.zip';
     $zip = new ZipArchive();
     if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::EXCL) !== true) { throw new RuntimeException('Unable to create ZIP.', 503); }
-    $manifest = []; $missing = []; $exported = 0;
+    $manifest = []; $missing = []; $exported = 0; $providers=[];
     try {
         foreach ($rows as $i => $row) {
             if (microtime(true) >= $deadline) { throw new RuntimeException('Export timed out. Narrow the audit period.', 503); }
             $file = $dir . '/object-' . $i;
             $status = $retrieve($row, $file, $deadline);
-            $row['download_status'] = $status;
-            $row['zip_path'] = '';
-            unset($row['storage_key'], $row['etag'], $row['document_group_uuid']);
+            $row=documentAuditExportManifestRow($row,$status,$providers);
             if ($status === 'EXPORTED') {
                 $path = documentAuditExportPath($row);
                 if (!$zip->addFile($file, $path) || !$zip->setCompressionName($path, ZipArchive::CM_STORE)) { throw new RuntimeException('Unable to add document to ZIP.', 503); }
@@ -308,7 +377,7 @@ function documentAuditExportBuild(array $rows, array $criteria, string $dir, cal
             }
             $manifest[] = $row;
         }
-        $summary = ['criteria'=>$criteria,'timezone'=>'Africa/Lagos','generated_at_utc'=>gmdate(DATE_ATOM),'matched_documents'=>count($rows),'exported_documents'=>$exported,'unavailable_documents'=>count($missing),'outcome'=>$missing ? 'PARTIAL' : 'COMPLETE'];
+        $summary = ['criteria'=>$criteria,'timezone'=>'Africa/Lagos','generated_at_utc'=>gmdate(DATE_ATOM),'matched_documents'=>count($rows),'exported_documents'=>$exported,'unavailable_documents'=>count($missing),'outcome'=>$missing ? 'PARTIAL' : 'COMPLETE','storage_providers'=>$providers];
         if (!$zip->addFromString('Document Register.csv', documentAuditExportCsv($manifest))
             || !$zip->addFromString('Unavailable Documents.csv', documentAuditExportCsv($missing))
             || !$zip->addFromString('Export Summary.json', json_encode($summary, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE))
@@ -362,13 +431,13 @@ function documentAuditExportRequest(mysqli $conn, string $source, int $actorId):
         unset($criteria['page'], $criteria['page_size']);
         documentAuditAuthorize($conn, $actorId, $source, $criteria['scope']);
         if (!class_exists('ZipArchive') || !function_exists('curl_init')) { throw new RuntimeException('PHP ZIP and cURL extensions are required.', 503); }
-        procurementDocumentR2Config();
         $snapshot = documentAuditExportSnapshot($conn, $criteria, $source, $actorId);
         $logId = documentAuditExportBeginLog($conn, $criteria, $source, $actorId, $snapshot);
         $dir = documentAuditExportDirectory();
         $free = disk_free_space($dir);
         if ($free === false || $free < 2 * $snapshot['bytes'] + 16777216) { throw new RuntimeException('Insufficient private staging space.', 503); }
-        $result = documentAuditExportBuild($snapshot['rows'], $criteria, $dir, 'documentAuditExportRetrieve', microtime(true) + DOCUMENT_AUDIT_EXPORT_SECONDS);
+        $deadline=microtime(true)+DOCUMENT_AUDIT_EXPORT_SECONDS;
+        $result = documentAuditExportBuild($snapshot['rows'], $criteria, $dir, documentAuditExportRetriever($deadline), $deadline);
         // Recheck current authorization before releasing bytes.
         documentAuditAuthorize($conn, $actorId, $source, $criteria['scope']);
         $file = fopen($result['path'], 'rb');

@@ -68,6 +68,8 @@ $routes = [
     '/procurement/documents/complete-upload' => 'routes/procurement/documents/completeUpload.php',
     '/procurement/documents/access-url' => 'routes/procurement/documents/accessUrl.php',
     '/procurement/documents/settings' => 'routes/procurement/documents/settings.php',
+    '/procurement/documents/storage-provider' => 'routes/procurement/documents/storageProvider.php',
+    '/settings/document-storage' => 'routes/settings/documentStorage.php',
 
     // ProcureDesk Local Final Purchase
     '/procurement/payments/local/final-purchases' => 'routes/procurement/payments/local/finalPurchases.php',

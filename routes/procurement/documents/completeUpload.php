@@ -14,7 +14,9 @@ try {
     procurementDocumentAssertStorageReady($conn);
     procurementRequireCsrfToken();
     $actor = procurementRequirePermission($conn, 'documents.manage');
-    $payload = json_decode(file_get_contents('php://input'), true);
+    $multipart = str_starts_with(strtolower((string)($_SERVER['CONTENT_TYPE'] ?? '')), 'multipart/form-data');
+    $payload = $multipart ? $_POST : json_decode(file_get_contents('php://input'), true);
+    if ($multipart && empty($_POST) && empty($_FILES)) throw new RuntimeException('Upload body is empty. Check PHP post_max_size and upload_max_filesize.', 413);
     if (!is_array($payload)) {
         throw new RuntimeException('Invalid request body.', 400);
     }
@@ -22,7 +24,7 @@ try {
     if ($documentId <= 0) {
         throw new RuntimeException('A valid document upload is required.', 422);
     }
-    $document = procurementDocumentCompleteUpload($conn, $documentId, $actor);
+    $document = procurementDocumentCompleteUpload($conn, $documentId, $actor, $multipart ? ($_FILES['file'] ?? []) : null);
     jsonResponse([
         'status' => 'Success',
         'message' => 'Document uploaded successfully.',

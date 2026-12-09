@@ -184,6 +184,10 @@ function documentAuditDiscoveryQuery(array $criteria, string $procTimezone, bool
         if ($internalStorage) {
             $fields['storage_key'] = 'd.storage_key';
             $fields['etag'] = 'd.etag';
+            // Freeze the provider and identifiers in the private snapshot, not the active setting.
+            $fields['storage_provider'] = 'd.storage_provider';
+            $fields['storage_drive_id'] = 'd.storage_drive_id';
+            $fields['storage_item_id'] = 'd.storage_item_id';
         }
         $select = [];
         foreach ($fields as $alias => $expr) { $select[] = documentAuditText($expr) . " AS `{$alias}`"; }

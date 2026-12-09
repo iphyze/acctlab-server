@@ -14,7 +14,9 @@ try {
     }
 
     $actor = requireAdmin();
-    $payload = json_decode(file_get_contents('php://input'), true);
+    $multipart = str_starts_with(strtolower((string)($_SERVER['CONTENT_TYPE'] ?? '')), 'multipart/form-data');
+    $payload = $multipart ? $_POST : json_decode(file_get_contents('php://input'), true);
+    if ($multipart && empty($_POST) && empty($_FILES)) throw new RuntimeException('Upload body is empty. Check PHP post_max_size and upload_max_filesize.', 413);
     if (!is_array($payload)) {
         throw new RuntimeException('Invalid request body.', 400);
     }
@@ -23,7 +25,7 @@ try {
         throw new RuntimeException('A valid Account document upload is required.', 422);
     }
 
-    $document = accountDocumentCompleteUpload($conn, $documentId, $actor);
+    $document = accountDocumentCompleteUpload($conn, $documentId, $actor, $multipart ? ($_FILES['file'] ?? []) : null);
     http_response_code(200);
     echo json_encode([
         'status' => 'Success',

@@ -5,6 +5,8 @@ declare(strict_types=1);
 require_once __DIR__ . '/security.php';
 require_once __DIR__ . '/workflowEventCanonicalWriteService.php';
 
+require_once __DIR__ . '/documentStorageWorkflowService.php';
+
 const PROCUREMENT_DOCUMENT_STATUS_PENDING = 'PENDING_UPLOAD';
 const PROCUREMENT_DOCUMENT_STATUS_ACTIVE = 'ACTIVE';
 const PROCUREMENT_DOCUMENT_STATUS_SUPERSEDED = 'SUPERSEDED';
@@ -38,7 +40,7 @@ function procurementDocumentAssertStorageReady(mysqli $conn): void
         $probe = $conn->prepare(
             'SELECT d.id, d.procurement_request_id, d.document_group_uuid, d.version_number,
                     d.supersedes_document_id, d.superseded_by_document_id, d.document_type,
-                    d.original_filename, d.file_extension, d.mime_type, d.file_size, d.storage_key,
+                    d.original_filename, d.file_extension, d.mime_type, d.file_size, d.storage_key, d.storage_provider, d.storage_drive_id, d.storage_item_id,
                     d.etag, d.status, d.remarks, d.uploaded_by_user_id, d.uploaded_by_email,
                     d.upload_started_at, d.upload_expires_at, d.uploaded_at,
                     d.superseded_by_user_id, d.superseded_at, d.deleted_by_user_id,
@@ -129,6 +131,7 @@ function procurementDocumentSettings(mysqli $conn): array
         $maxBytes = $defaults['max_file_size_bytes'];
     }
 
+    $activeProvider = DocumentStorageProviderService::activeProvider($conn);
     return [
         'max_file_size_bytes' => $maxBytes,
         'max_file_size_mb' => round($maxBytes / 1048576, 2),
@@ -137,7 +140,8 @@ function procurementDocumentSettings(mysqli $conn): array
         'document_types' => PROCUREMENT_DOCUMENT_TYPES,
         'updated_by' => isset($row['updated_by']) ? (int) $row['updated_by'] : null,
         'updated_at' => $row['updated_at'] ?? null,
-        'storage_configured' => procurementDocumentR2Configured(),
+        'storage_provider' => $activeProvider,
+        'storage_configured' => documentWorkflowConfigured($activeProvider),
     ];
 }
 
@@ -535,7 +539,7 @@ function procurementDocumentSerialize(array $row): array
     $row['can_preview'] = in_array($extension, procurementDocumentPreviewableExtensions(), true)
         && (string) ($row['status'] ?? '') === PROCUREMENT_DOCUMENT_STATUS_ACTIVE;
     $row['is_active_version'] = (string) ($row['status'] ?? '') === PROCUREMENT_DOCUMENT_STATUS_ACTIVE;
-    unset($row['storage_key']);
+    unset($row['storage_key'], $row['storage_drive_id'], $row['storage_item_id']);
     return $row;
 }
 
@@ -566,7 +570,8 @@ function procurementDocumentList(mysqli $conn, int $requestId, bool $includeHist
 function procurementDocumentCreateUploadIntent(mysqli $conn, array $payload, array $actor): array
 {
     procurementDocumentAssertStorageReady($conn);
-    $config = procurementDocumentR2Config();
+    $config = documentWorkflowUploadConfig($conn);
+    $provider = $config['provider'];
     $requestId = (int) ($payload['procurement_request_id'] ?? 0);
     $purchase = procurementDocumentFetchPurchase($conn, $requestId);
     procurementDocumentAssertPurchasePermission($actor, (string) $purchase['request_type']);
@@ -621,16 +626,16 @@ function procurementDocumentCreateUploadIntent(mysqli $conn, array $payload, arr
             "INSERT INTO procurement_purchase_documents
                 (procurement_request_id, document_group_uuid, version_number,
                  supersedes_document_id, document_type, original_filename,
-                 file_extension, mime_type, file_size, storage_key, status, remarks,
+                 file_extension, mime_type, file_size, storage_key, storage_provider, status, remarks,
                  uploaded_by_user_id, uploaded_by_email, upload_expires_at)
-             VALUES (?, ?, ?, NULLIF(?, 0), ?, ?, ?, ?, ?, ?, 'PENDING_UPLOAD', NULLIF(?, ''), ?, ?, ?)"
+             VALUES (?, ?, ?, NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, 'PENDING_UPLOAD', NULLIF(?, ''), ?, ?, ?)"
         );
         if (!$stmt) {
             throw new RuntimeException('Unable to prepare the document upload.', 500);
         }
         $supersedes = $supersedesId ?? 0;
         $stmt->bind_param(
-            'isiissssississ',
+            'isiissssisssiss',
             $requestId,
             $groupUuid,
             $version,
@@ -641,6 +646,7 @@ function procurementDocumentCreateUploadIntent(mysqli $conn, array $payload, arr
             $file['mime_type'],
             $file['file_size'],
             $storageKey,
+            $provider,
             $remarks,
             $actorId,
             $actorEmail,
@@ -656,12 +662,7 @@ function procurementDocumentCreateUploadIntent(mysqli $conn, array $payload, arr
     }
 
     try {
-        $signed = procurementDocumentPresignR2(
-            'PUT',
-            $storageKey,
-            (int) $config['upload_ttl'],
-            $file['mime_type']
-        );
+        $signed = documentWorkflowIntent($config, $storageKey, $file['mime_type']);
     } catch (Throwable $error) {
         procurementDocumentMarkUploadFailed($conn, $documentId);
         throw $error;
@@ -669,6 +670,8 @@ function procurementDocumentCreateUploadIntent(mysqli $conn, array $payload, arr
 
     return [
         'document_id' => $documentId,
+        'storage_provider' => $provider,
+        'upload_method' => $signed['upload_method'],
         'upload_url' => $signed['url'],
         'required_headers' => $signed['required_headers'],
         'expires_in' => $signed['expires_in'],
@@ -759,6 +762,9 @@ function procurementDocumentMarkUploadFailed(mysqli $conn, int $documentId): voi
 
 function procurementDocumentVerifyStoredObject(array $document): array
 {
+    if (DocumentStorageProviderService::providerForDocument($document) === 'sharepoint') {
+        return (new DocumentStorageProviderService())->verify($document);
+    }
     $storageKey = (string) ($document['storage_key'] ?? '');
     if ($storageKey === '') {
         throw new RuntimeException('Document storage metadata is incomplete.', 409);
@@ -784,7 +790,7 @@ function procurementDocumentVerifyStoredObject(array $document): array
     return $head;
 }
 
-function procurementDocumentPrepareAccessUrl(array $document, string $mode): array
+function procurementDocumentPrepareAccessUrl(array $document, string $mode, bool $content = false): array
 {
     if ((string) ($document['status'] ?? '') !== PROCUREMENT_DOCUMENT_STATUS_ACTIVE) {
         throw new RuntimeException('Active procurement document not found.', 404);
@@ -803,6 +809,12 @@ function procurementDocumentPrepareAccessUrl(array $document, string $mode): arr
 
     // Validate the object immediately before issuing a signed read URL so stale
     // metadata never sends users to a raw R2 404/XML response.
+    if (DocumentStorageProviderService::providerForDocument($document) === 'sharepoint') {
+        if ($content) documentWorkflowSendContent($document, $mode);
+        // The authenticated content request verifies the item and bytes before output.
+        return ['document'=>procurementDocumentSerialize($document), 'mode'=>$mode, 'storage_provider'=>'sharepoint', 'content_via_api'=>true, 'url'=>null, 'expires_in'=>null, 'expires_at'=>null, 'download_name'=>(string)$document['original_filename']];
+    }
+    if ($content) throw new RuntimeException('This document uses a signed storage URL.', 422);
     procurementDocumentVerifyStoredObject($document);
 
     $config = procurementDocumentR2Config();
@@ -825,7 +837,7 @@ function procurementDocumentCleanupExpiredUploads(mysqli $conn, int $limit = 100
 
     $rows = [];
     $result = $conn->query(
-        "SELECT id, storage_key
+        "SELECT id, storage_key, storage_provider, storage_drive_id, storage_item_id, etag, status
          FROM procurement_purchase_documents
          WHERE status = 'PENDING_UPLOAD'
            AND upload_expires_at IS NOT NULL
@@ -839,7 +851,8 @@ function procurementDocumentCleanupExpiredUploads(mysqli $conn, int $limit = 100
     }
 
     $failed = 0;
-    $cleanupAttempted = 0;
+    $r2CleanupAttempted = 0;
+    $sharePointCleanupAttempted = 0;
     foreach ($rows as $row) {
         $documentId = (int) ($row['id'] ?? 0);
         if ($documentId <= 0) {
@@ -866,8 +879,9 @@ function procurementDocumentCleanupExpiredUploads(mysqli $conn, int $limit = 100
             $failed++;
             $storageKey = trim((string) ($row['storage_key'] ?? ''));
             if ($storageKey !== '') {
-                $cleanupAttempted++;
-                procurementDocumentBestEffortDeleteR2($storageKey);
+                if (DocumentStorageProviderService::providerForDocument($row) === 'r2') $r2CleanupAttempted++;
+                elseif (!empty($row['storage_item_id']) && !empty($row['etag'])) $sharePointCleanupAttempted++;
+                documentWorkflowCleanup($row);
             }
         }
     }
@@ -875,7 +889,8 @@ function procurementDocumentCleanupExpiredUploads(mysqli $conn, int $limit = 100
     return [
         'scanned' => count($rows),
         'expired_marked_failed' => $failed,
-        'r2_cleanup_attempted' => $cleanupAttempted,
+        'r2_cleanup_attempted' => $r2CleanupAttempted,
+        'sharepoint_cleanup_attempted' => $sharePointCleanupAttempted,
         'limit' => $limit,
     ];
 }
@@ -902,7 +917,7 @@ function procurementDocumentBestEffortDeleteR2(string $storageKey): void
     }
 }
 
-function procurementDocumentCompleteUpload(mysqli $conn, int $documentId, array $actor): array
+function procurementDocumentCompleteUpload(mysqli $conn, int $documentId, array $actor, ?array $uploadedFile = null): array
 {
     procurementDocumentAssertStorageReady($conn);
     $document = procurementDocumentFetch($conn, $documentId);
@@ -910,6 +925,11 @@ function procurementDocumentCompleteUpload(mysqli $conn, int $documentId, array 
         throw new RuntimeException('Document upload was not found.', 404);
     }
     procurementDocumentAssertPurchasePermission($actor, (string) $document['request_type']);
+    $provider = DocumentStorageProviderService::providerForDocument($document);
+    if ($provider === 'sharepoint' && (int)$document['uploaded_by_user_id'] !== (int)($actor['id'] ?? 0)) {
+        throw new RuntimeException('This upload belongs to another user.', 403);
+    }
+    if ($provider === 'r2' && $uploadedFile !== null) throw new RuntimeException('This upload requires the original signed PUT.', 422);
     if ((string) $document['status'] !== PROCUREMENT_DOCUMENT_STATUS_PENDING) {
         if ((string) $document['status'] === PROCUREMENT_DOCUMENT_STATUS_ACTIVE) {
             return procurementDocumentSerialize($document);
@@ -921,13 +941,20 @@ function procurementDocumentCompleteUpload(mysqli $conn, int $documentId, array 
         throw new RuntimeException('The upload session expired. Please start the upload again.', 409);
     }
 
-    $head = procurementDocumentR2Head((string) $document['storage_key']);
-    $expectedSize = (int) $document['file_size'];
-    $expectedMime = procurementDocumentNormalizeMime((string) $document['mime_type']);
-    if ($head['size'] === null || (int) $head['size'] !== $expectedSize || $head['content_type'] !== $expectedMime) {
-        procurementDocumentMarkUploadFailed($conn, $documentId);
-        procurementDocumentBestEffortDeleteR2((string) $document['storage_key']);
-        throw new RuntimeException('The uploaded file did not match the approved size/type. Please upload it again.', 409);
+    if ($provider === 'sharepoint') {
+        $received = documentWorkflowReceiveSharePoint($conn, 'procurement_purchase_documents', $documentId, $actor, $uploadedFile, 'procurementDocumentFetch');
+        $document = $received['document'];
+        $head = $received['metadata'];
+    } else {
+        $head = procurementDocumentR2Head((string) $document['storage_key']);
+        $expectedSize = (int) $document['file_size'];
+        $expectedMime = procurementDocumentNormalizeMime((string) $document['mime_type']);
+        if ($head['size'] === null || (int) $head['size'] !== $expectedSize || $head['content_type'] !== $expectedMime) {
+            procurementDocumentMarkUploadFailed($conn, $documentId);
+            procurementDocumentBestEffortDeleteR2((string) $document['storage_key']);
+            throw new RuntimeException('The uploaded file did not match the approved size/type. Please upload it again.', 409);
+        }
+
     }
 
     $conn->begin_transaction();
@@ -1009,7 +1036,7 @@ function procurementDocumentCompleteUpload(mysqli $conn, int $documentId, array 
     return procurementDocumentSerialize($final);
 }
 
-function procurementDocumentAccessUrl(mysqli $conn, int $documentId, string $mode, array $actor): array
+function procurementDocumentAccessUrl(mysqli $conn, int $documentId, string $mode, array $actor, bool $content = false): array
 {
     procurementDocumentAssertStorageReady($conn);
     $document = procurementDocumentFetch($conn, $documentId);
@@ -1018,5 +1045,5 @@ function procurementDocumentAccessUrl(mysqli $conn, int $documentId, string $mod
     }
     procurementDocumentAssertPurchasePermission($actor, (string) $document['request_type']);
 
-    return procurementDocumentPrepareAccessUrl($document, $mode);
+    return procurementDocumentPrepareAccessUrl($document, $mode, $content);
 }

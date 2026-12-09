@@ -12,8 +12,9 @@ $read = static function (string $relative) use ($root): string {
 };
 
 $checks = [];
-$migration = $read('database/20260905_account_documents_r2_upload_foundation.sql');
+$migration = $read('database/old/20260905_account_documents_r2_upload_foundation.sql');
 $service = $read('includes/accountDocumentStorageService.php');
+$workflow = $read('includes/documentStorageWorkflowService.php');
 $router = $read('index.php');
 $procurementStorage = $read('includes/procurementDocumentStorageService.php');
 $cors = $read('config/procurement-document-r2-cors.example.json');
@@ -36,7 +37,7 @@ $checks['versioned_replacement'] = str_contains($migration, 'document_group_uuid
     && str_contains($service, "status = 'SUPERSEDED'");
 $checks['all_four_account_request_types_reused'] = str_contains($service, 'accountProcurementDocumentNormalizeAccountRequestType')
     && str_contains($service, 'accountProcurementDocumentAssertAccountRequestExists');
-$checks['private_r2_direct_upload'] = str_contains($service, "procurementDocumentPresignR2('PUT'")
+$checks['private_r2_direct_upload'] = str_contains($service, 'documentWorkflowIntent($config') && str_contains($workflow, "procurementDocumentPresignR2('PUT'")
     && str_contains($service, 'procurementDocumentR2Head')
     && str_contains($service, "procurementDocumentPresignR2('GET'");
 $checks['utc_expiry_fix_preserved'] = str_contains($procurementStorage, 'procurementDocumentUtcSqlTimestamp')

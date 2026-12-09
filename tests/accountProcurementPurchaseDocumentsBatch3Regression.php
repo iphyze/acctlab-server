@@ -47,7 +47,7 @@ $checks = [
         str_contains($service, "(int) (\$document['procurement_request_id'] ?? 0) !== (int) \$purchase['procurement_request_id']")
         && str_contains($service, 'Active procurement document not found for this Account request.'),
     'preview_and_download_reuse_private_r2_signed_get_rules' =>
-        str_contains($service, 'procurementDocumentPrepareAccessUrl($document, $mode)')
+        str_contains($service, 'procurementDocumentPrepareAccessUrl($document, $mode, $content)')
         && str_contains($storage, "in_array(\$mode, ['preview', 'download'], true)")
         && str_contains($storage, 'procurementDocumentPreviewableExtensions()')
         && str_contains($storage, "procurementDocumentPresignR2('GET'")
@@ -61,8 +61,8 @@ $checks = [
     'r2_cors_example_covers_both_frontend_origins_for_secure_downloads' =>
         str_contains($cors, '"http://localhost:5173"')
         && str_contains($cors, '"http://localhost:5174"')
-        && str_contains($cors, 'your-acctlab-domain.example')
-        && str_contains($cors, 'your-procuredesk-domain.example'),
+        && str_contains($cors, 'acctlab.lambertelectromec.com.ng')
+        && str_contains($cors, 'procurement.lambertelectromec.com.ng'),
     'payment_and_procurement_business_logic_are_not_mutated' =>
         !str_contains($service, 'UPDATE supplier_fund_request_table')
         && !str_contains($service, 'UPDATE advance_payment_request')

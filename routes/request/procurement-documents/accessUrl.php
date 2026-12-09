@@ -19,12 +19,14 @@ try {
     $documentId = (int) ($_GET['document_id'] ?? 0);
     $mode = (string) ($_GET['mode'] ?? 'preview');
 
+    header('Cache-Control: no-store, private');
     $data = accountProcurementDocumentAccessUrl(
         $conn,
         $accountRequestType,
         $accountRequestId,
         $documentId,
-        $mode
+        $mode,
+        (string)($_GET['content'] ?? '') === '1'
     );
 
     http_response_code(200);

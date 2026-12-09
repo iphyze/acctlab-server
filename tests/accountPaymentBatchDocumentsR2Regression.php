@@ -12,9 +12,10 @@ $read = static function (string $relative) use ($root): string {
 };
 
 $service = $read('includes/accountDocumentStorageService.php');
+$workflow = $read('includes/documentStorageWorkflowService.php');
 $listRoute = $read('routes/request/account-documents/index.php');
 $accessRoute = $read('routes/request/account-documents/accessUrl.php');
-$migration = $read('database/20260905_account_documents_r2_upload_foundation.sql');
+$migration = $read('database/old/20260905_account_documents_r2_upload_foundation.sql');
 
 $checks = [];
 $checks['existing_generic_account_documents_table_reused'] = str_contains($migration, 'entity_type VARCHAR(60)')
@@ -36,7 +37,7 @@ $checks['payment_batch_storage_key_isolated'] = str_contains($service, "'acctlab
     && str_contains($service, 'accountDocumentBuildStorageKey');
 $checks['r2_versioning_and_missing_object_guards_preserved'] = str_contains($service, "status = 'SUPERSEDED'")
     && str_contains($service, 'accountDocumentVerifyStoredObject')
-    && str_contains($service, "procurementDocumentPresignR2('PUT'")
+    && str_contains($service, 'documentWorkflowIntent($config') && str_contains($workflow, "procurementDocumentPresignR2('PUT'")
     && str_contains($service, "procurementDocumentPresignR2('GET'");
 $checks['no_new_database_table_required'] = substr_count($migration, 'CREATE TABLE IF NOT EXISTS account_documents') === 1
     && !str_contains($migration, 'ALTER TABLE account_documents');

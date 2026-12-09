@@ -15,7 +15,7 @@ function documentAuditReportColumns(): array
         ['uploaded_by_user_id','Uploader ID',16], ['document_type','Document type',25],
         ['original_filename','Original filename',48], ['mime_type','MIME type',35], ['version_number','Version',12],
         ['status','Document status',20], ['file_size','Source bytes',18], ['download_status','Download status',24],
-        ['download_detail','Download detail',58], ['zip_path','Path within ZIP',72],
+        ['download_detail','Download detail',58], ['zip_path','Path within ZIP',72], ['storage_provider','Storage provider',20],
     ];
 }
 
@@ -29,6 +29,7 @@ function documentAuditReportReason(string $status): string
         'TYPE_MISMATCH'=>'Retrieved content type does not match recorded type.',
         'ETAG_MISMATCH'=>'Retrieved ETag does not match recorded ETag.',
         'INVALID_STORAGE_KEY'=>'Recorded storage reference is invalid for this application.',
+        'INVALID_STORAGE_PROVIDER'=>'Recorded storage provider is not supported.',
         'RETRIEVAL_FAILED'=>'Storage retrieval did not complete successfully.',
         default=>'Document was not exported; review the recorded download status.',
     };
@@ -67,7 +68,7 @@ function documentAuditReportWorkbookEntries(array $rows, string $sheet): array
         $n=$i+2; $xml.='<row r="'.$n.'">';
         $status=(string)($row['download_status']??'');
         foreach ($cols as $j=>[$key,$label,$width]) {
-            $val=$key==='download_detail'?documentAuditReportReason($status):($row[$key]??'');
+            $val=$key==='download_detail'?documentAuditReportReason($status):($row[$key]??($key==='storage_provider'?'r2':''));
             $style=$i%2===0?2:3;
             if ($key==='download_status') { $style=$status==='EXPORTED'?4:5; }
             if ($key==='owner_state' && $val!=='' && $val!=='PRESENT') { $style=5; }
@@ -160,6 +161,13 @@ function documentAuditReportPdf(array $summary, array $manifest): string
     $add(sprintf('%-55s %9s %9s %9s','Application / module','Matched','Exported','Unavail.'),true);
     foreach ($groups as $key=>[$total,$ok,$missing]) { $add(sprintf('%-55s %9d %9d %9d',$key,$total,$ok,$missing)); }
     if (!$groups) { $add('No matching documents.'); }
+    if (!empty($summary['storage_providers'])) {
+        $add(); $add('BREAKDOWN BY STORAGE PROVIDER',true);
+        foreach ($summary['storage_providers'] as $provider=>$counts) {
+            $label=match($provider) {'r2'=>'Cloudflare R2','sharepoint'=>'SharePoint',default=>'Unknown provider'};
+            $add($label.': '.(int)$counts['matched_documents'].' matched / '.(int)$counts['exported_documents'].' exported / '.(int)$counts['unavailable_documents'].' unavailable');
+        }
+    }
     $add(); $add('UNAVAILABLE DOCUMENTS BY REASON',true);
     foreach ($reasons as $reason=>$count) { $add($reason.': '.number_format($count).' - '.documentAuditReportReason($reason)); }
     if (!$reasons) { $add('None in this archive.'); }

@@ -10,6 +10,6 @@ try {
     exit(0);
 } catch (Throwable) {
     // No credentials, R2 keys, paths or signed URLs in cron logs.
-    fwrite(STDERR,"Document audit worker failed. Check database, PHP extensions, R2 configuration and private storage.\n");
+    fwrite(STDERR,"Document audit worker failed. Check database, PHP extensions, storage-provider configuration and private storage.\n");
     exit(1);
 }

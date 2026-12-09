@@ -181,7 +181,8 @@ function accountProcurementDocumentAccessUrl(
     string $accountRequestType,
     int $accountRequestId,
     int $documentId,
-    string $mode
+    string $mode,
+    bool $content = false
 ): array {
     procurementDocumentAssertStorageReady($conn);
     if ($documentId <= 0) {
@@ -200,5 +201,5 @@ function accountProcurementDocumentAccessUrl(
         throw new RuntimeException('Active procurement document not found for this Account request.', 404);
     }
 
-    return procurementDocumentPrepareAccessUrl($document, $mode);
+    return procurementDocumentPrepareAccessUrl($document, $mode, $content);
 }

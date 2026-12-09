@@ -104,7 +104,6 @@ function documentAuditJobCreate(mysqli $conn, array $criteria, string $source, i
     documentAuditAuthorize($conn,$actor,$source,$criteria['scope']);
     documentAuditJobRoot();
     if (!class_exists('ZipArchive') || !function_exists('curl_init')) { throw new RuntimeException('PHP ZIP and cURL extensions are required.',503); }
-    procurementDocumentR2Config();
     unset($criteria['page'],$criteria['page_size']);
     $id = bin2hex(random_bytes(16));
     $conn->begin_transaction();
@@ -293,7 +292,6 @@ function documentAuditJobProcessOne(mysqli $conn, string $root): string
     if ((int)$part['attempts']>=DOCUMENT_AUDIT_JOB_MAX_ATTEMPTS) { documentAuditJobFail($conn,$id,'Archive generation was interrupted repeatedly. Generate a new export.'); return 'FAILED'; }
     // Fail configuration checks before consuming an attempt.
     if (!class_exists('ZipArchive') || !function_exists('curl_init')) { throw new RuntimeException('PHP ZIP and cURL extensions required.'); }
-    procurementDocumentR2Config();
     $dir=documentAuditJobDir($root,$id,true); $work=$dir.'/work';
     if (is_link($work)) { throw new RuntimeException('Invalid staging directory.'); }
     if (is_dir($work)) { documentAuditExportCleanup($work); }
@@ -316,7 +314,8 @@ function documentAuditJobProcessOne(mysqli $conn, string $root): string
         if (!is_array($rows) || count($rows)!==(int)$part['document_count'] || documentAuditExportCheckLimits($rows)!==(int)$part['estimated_bytes']) { throw new RuntimeException('Invalid stored snapshot.'); }
         $criteria=json_decode($job['criteria_json'],true,512,JSON_THROW_ON_ERROR);
         $criteria['archive_part']=$number; $criteria['archive_parts']=(int)$job['total_parts']; $criteria['export_job_id']=$id;
-        $result=documentAuditExportBuild($rows,$criteria,$work,'documentAuditExportRetrieve',microtime(true)+DOCUMENT_AUDIT_JOB_PART_SECONDS);
+        $deadline=microtime(true)+DOCUMENT_AUDIT_JOB_PART_SECONDS;
+        $result=documentAuditExportBuild($rows,$criteria,$work,documentAuditExportRetriever($deadline),$deadline);
         if ((!documentAuditWindows() && !chmod($result['path'],0600)) || !rename($result['path'],$final)) { throw new RuntimeException('Unable to publish archive.'); }
         // Source staging files are no longer needed after ZIP close and rename.
         documentAuditExportCleanup($work);

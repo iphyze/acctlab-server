@@ -5,6 +5,8 @@ declare(strict_types=1);
 require_once __DIR__ . '/accountProcurementDocumentService.php';
 require_once __DIR__ . '/procurementDocumentStorageService.php';
 
+require_once __DIR__ . '/documentStorageWorkflowService.php';
+
 const ACCOUNT_DOCUMENT_STATUS_PENDING = 'PENDING_UPLOAD';
 const ACCOUNT_DOCUMENT_STATUS_ACTIVE = 'ACTIVE';
 const ACCOUNT_DOCUMENT_STATUS_SUPERSEDED = 'SUPERSEDED';
@@ -41,7 +43,7 @@ function accountDocumentAssertStorageReady(mysqli $conn): void
             'SELECT id, entity_type, entity_id, document_group_uuid,
                     version_number, supersedes_document_id, superseded_by_document_id,
                     document_type, original_filename, file_extension, mime_type,
-                    file_size, storage_key, etag, status, remarks,
+                    file_size, storage_key, storage_provider, storage_drive_id, storage_item_id, etag, status, remarks,
                     uploaded_by_user_id, uploaded_by_email, upload_started_at,
                     upload_expires_at, uploaded_at, superseded_by_user_id,
                     superseded_at, deleted_by_user_id, deleted_at, deletion_reason
@@ -218,7 +220,7 @@ function accountDocumentSerialize(array $row): array
         $row['account_request_type'] = null;
         $row['account_request_id'] = null;
     }
-    unset($row['storage_key']);
+    unset($row['storage_key'], $row['storage_drive_id'], $row['storage_item_id']);
     return $row;
 }
 
@@ -255,7 +257,8 @@ function accountDocumentList(
 function accountDocumentCreateUploadIntent(mysqli $conn, array $payload, array $actor): array
 {
     accountDocumentAssertStorageReady($conn);
-    $config = procurementDocumentR2Config();
+    $config = documentWorkflowUploadConfig($conn);
+    $provider = $config['provider'];
     $entityType = accountDocumentNormalizeOwnerType($payload['entity_type'] ?? $payload['account_request_type'] ?? '');
     $entityId = (int) ($payload['entity_id'] ?? $payload['account_request_id'] ?? 0);
     accountDocumentAssertOwner($conn, $entityType, $entityId);
@@ -318,13 +321,13 @@ function accountDocumentCreateUploadIntent(mysqli $conn, array $payload, array $
             "INSERT INTO account_documents
                 (entity_type, entity_id, document_group_uuid, version_number,
                  supersedes_document_id, document_type, original_filename, file_extension,
-                 mime_type, file_size, storage_key, status, remarks, uploaded_by_user_id,
+                 mime_type, file_size, storage_key, storage_provider, status, remarks, uploaded_by_user_id,
                  uploaded_by_email, upload_started_at, upload_expires_at)
-             VALUES (?, ?, ?, ?, NULLIF(?, 0), ?, ?, ?, ?, ?, ?, 'PENDING_UPLOAD', NULLIF(?, ''), ?, ?, UTC_TIMESTAMP(), ?)"
+             VALUES (?, ?, ?, ?, NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, 'PENDING_UPLOAD', NULLIF(?, ''), ?, ?, UTC_TIMESTAMP(), ?)"
         );
         $supersedesForBind = $supersedesId ?? 0;
         $stmt->bind_param(
-            'sisiissssississ',
+            'sisiissssisssiss',
             $entityType,
             $entityId,
             $groupUuid,
@@ -336,6 +339,7 @@ function accountDocumentCreateUploadIntent(mysqli $conn, array $payload, array $
             $file['mime_type'],
             $file['file_size'],
             $storageKey,
+            $provider,
             $remarks,
             $actorId,
             $actorEmail,
@@ -350,9 +354,12 @@ function accountDocumentCreateUploadIntent(mysqli $conn, array $payload, array $
         throw $error;
     }
 
-    $signed = procurementDocumentPresignR2('PUT', $storageKey, (int) $config['upload_ttl'], $file['mime_type']);
+    try { $signed = documentWorkflowIntent($config, $storageKey, $file['mime_type']); }
+    catch (Throwable $error) { accountDocumentMarkUploadFailed($conn, $documentId); throw $error; }
     return [
         'document_id' => $documentId,
+        'storage_provider' => $provider,
+        'upload_method' => $signed['upload_method'],
         'upload_url' => $signed['url'],
         'required_headers' => $signed['required_headers'],
         'expires_in' => $signed['expires_in'],
@@ -377,6 +384,9 @@ function accountDocumentMarkUploadFailed(mysqli $conn, int $documentId): void
 
 function accountDocumentVerifyStoredObject(array $document): array
 {
+    if (DocumentStorageProviderService::providerForDocument($document) === 'sharepoint') {
+        return (new DocumentStorageProviderService())->verify($document);
+    }
     try {
         $head = procurementDocumentR2Head((string) ($document['storage_key'] ?? ''), 410);
     } catch (Throwable $error) {
@@ -406,7 +416,7 @@ function accountDocumentVerifyStoredObject(array $document): array
     return $head;
 }
 
-function accountDocumentCompleteUpload(mysqli $conn, int $documentId, array $actor): array
+function accountDocumentCompleteUpload(mysqli $conn, int $documentId, array $actor, ?array $uploadedFile = null): array
 {
     accountDocumentAssertStorageReady($conn);
     $document = accountDocumentFetch($conn, $documentId);
@@ -419,6 +429,11 @@ function accountDocumentCompleteUpload(mysqli $conn, int $documentId, array $act
         (int) $document['entity_id']
     );
 
+    $provider = DocumentStorageProviderService::providerForDocument($document);
+    if ($provider === 'sharepoint' && (int)$document['uploaded_by_user_id'] !== (int)($actor['id'] ?? 0)) {
+        throw new RuntimeException('This upload belongs to another user.', 403);
+    }
+    if ($provider === 'r2' && $uploadedFile !== null) throw new RuntimeException('This upload requires the original signed PUT.', 422);
     if ((string) $document['status'] !== ACCOUNT_DOCUMENT_STATUS_PENDING) {
         if ((string) $document['status'] === ACCOUNT_DOCUMENT_STATUS_ACTIVE) {
             return accountDocumentSerialize($document);
@@ -431,13 +446,20 @@ function accountDocumentCompleteUpload(mysqli $conn, int $documentId, array $act
         throw new RuntimeException('The upload session expired. Please start the upload again.', 409);
     }
 
-    $head = procurementDocumentR2Head((string) $document['storage_key']);
-    $expectedSize = (int) $document['file_size'];
-    $expectedMime = procurementDocumentNormalizeMime((string) $document['mime_type']);
-    if ($head['size'] === null || (int) $head['size'] !== $expectedSize || $head['content_type'] !== $expectedMime) {
-        accountDocumentMarkUploadFailed($conn, $documentId);
-        procurementDocumentBestEffortDeleteR2((string) $document['storage_key']);
-        throw new RuntimeException('The uploaded file did not match the approved size/type. Please upload it again.', 409);
+    if ($provider === 'sharepoint') {
+        $received = documentWorkflowReceiveSharePoint($conn, 'account_documents', $documentId, $actor, $uploadedFile, 'accountDocumentFetch');
+        $document = $received['document'];
+        $head = $received['metadata'];
+    } else {
+        $head = procurementDocumentR2Head((string) $document['storage_key']);
+        $expectedSize = (int) $document['file_size'];
+        $expectedMime = procurementDocumentNormalizeMime((string) $document['mime_type']);
+        if ($head['size'] === null || (int) $head['size'] !== $expectedSize || $head['content_type'] !== $expectedMime) {
+            accountDocumentMarkUploadFailed($conn, $documentId);
+            procurementDocumentBestEffortDeleteR2((string) $document['storage_key']);
+            throw new RuntimeException('The uploaded file did not match the approved size/type. Please upload it again.', 409);
+        }
+
     }
 
     $conn->begin_transaction();
@@ -503,7 +525,8 @@ function accountDocumentAccessUrl(
     string $entityType,
     int $entityId,
     int $documentId,
-    string $mode
+    string $mode,
+    bool $content = false
 ): array {
     accountDocumentAssertStorageReady($conn);
     $owner = accountDocumentAssertOwner($conn, $entityType, $entityId);
@@ -524,6 +547,12 @@ function accountDocumentAccessUrl(
         throw new RuntimeException('This document format is download-only in the secure viewer.', 409);
     }
 
+    if (DocumentStorageProviderService::providerForDocument($document) === 'sharepoint') {
+        if ($content) documentWorkflowSendContent($document, $mode);
+        // The authenticated content request verifies the item and bytes before output.
+        return ['document'=>accountDocumentSerialize($document), 'mode'=>$mode, 'storage_provider'=>'sharepoint', 'content_via_api'=>true, 'url'=>null, 'expires_in'=>null, 'expires_at'=>null, 'download_name'=>(string)$document['original_filename']];
+    }
+    if ($content) throw new RuntimeException('This document uses a signed storage URL.', 422);
     accountDocumentVerifyStoredObject($document);
     $config = procurementDocumentR2Config();
     $signed = procurementDocumentPresignR2('GET', (string) $document['storage_key'], (int) $config['access_ttl']);
@@ -544,7 +573,7 @@ function accountDocumentCleanupExpiredUploads(mysqli $conn, int $limit = 100): a
     $limit = max(1, min(500, $limit));
     $rows = [];
     $result = $conn->query(
-        "SELECT id, storage_key
+        "SELECT id, storage_key, storage_provider, storage_drive_id, storage_item_id, etag, status
          FROM account_documents
          WHERE status = 'PENDING_UPLOAD'
            AND upload_expires_at IS NOT NULL
@@ -558,7 +587,8 @@ function accountDocumentCleanupExpiredUploads(mysqli $conn, int $limit = 100): a
     }
 
     $failed = 0;
-    $cleanupAttempted = 0;
+    $r2CleanupAttempted = 0;
+    $sharePointCleanupAttempted = 0;
     foreach ($rows as $row) {
         $documentId = (int) ($row['id'] ?? 0);
         if ($documentId <= 0) continue;
@@ -578,8 +608,9 @@ function accountDocumentCleanupExpiredUploads(mysqli $conn, int $limit = 100): a
             $failed++;
             $storageKey = trim((string) ($row['storage_key'] ?? ''));
             if ($storageKey !== '') {
-                $cleanupAttempted++;
-                procurementDocumentBestEffortDeleteR2($storageKey);
+                if (DocumentStorageProviderService::providerForDocument($row) === 'r2') $r2CleanupAttempted++;
+                elseif (!empty($row['storage_item_id']) && !empty($row['etag'])) $sharePointCleanupAttempted++;
+                documentWorkflowCleanup($row);
             }
         }
     }
@@ -587,7 +618,8 @@ function accountDocumentCleanupExpiredUploads(mysqli $conn, int $limit = 100): a
     return [
         'scanned' => count($rows),
         'expired_marked_failed' => $failed,
-        'r2_cleanup_attempted' => $cleanupAttempted,
+        'r2_cleanup_attempted' => $r2CleanupAttempted,
+        'sharepoint_cleanup_attempted' => $sharePointCleanupAttempted,
         'limit' => $limit,
     ];
 }

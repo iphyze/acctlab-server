@@ -22,12 +22,14 @@ try {
         throw new RuntimeException('A valid Account document is required.', 422);
     }
 
+    header('Cache-Control: no-store, private');
     $data = accountDocumentAccessUrl(
         $conn,
         $entityType,
         $entityId,
         $documentId,
-        $mode
+        $mode,
+        (string)($_GET['content'] ?? '') === '1'
     );
     http_response_code(200);
     echo json_encode(['status' => 'Success', 'data' => $data]);

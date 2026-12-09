@@ -18,7 +18,8 @@ try {
     if ($documentId <= 0) {
         throw new RuntimeException('A valid document is required.', 422);
     }
-    $data = procurementDocumentAccessUrl($conn, $documentId, $mode, $actor);
+    header('Cache-Control: no-store, private');
+    $data = procurementDocumentAccessUrl($conn, $documentId, $mode, $actor, (string)($_GET['content'] ?? '') === '1');
     jsonResponse(['status' => 'Success', 'data' => $data]);
 } catch (Throwable $error) {
     $status = (int) $error->getCode();
