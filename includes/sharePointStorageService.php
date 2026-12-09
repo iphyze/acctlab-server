@@ -214,8 +214,8 @@ final class SharePointStorageClient
 
     private function drivePath(): string { return '/drives/' . rawurlencode($this->config['drive_id']); }
 
-    /** Validates tenant, selected site, library ownership and existing folder. Read only. */
-    public function checkConnection(): array
+    /** Read-only by default. Only an explicit write probe may provision the configured root. */
+    public function checkConnection(bool $createMissingRoot = false): array
     {
         $sitePath = '/sites/' . rawurlencode($this->config['site_id']);
         $site = $this->decode($this->graph('GET', $sitePath . '?$select=id,webUrl'), 'SharePoint site lookup');
@@ -238,11 +238,60 @@ final class SharePointStorageClient
         if ($found === null) throw new RuntimeException('Configured library was not found on the selected SharePoint site.', 503);
         $folder = $this->config['root_folder'];
         $path = $this->drivePath() . '/root' . ($folder === '' ? '' : ':/' . self::encodePath($folder));
-        $item = $this->decode($this->graph('GET', $path . '?$select=id,name,folder'), 'SharePoint root folder lookup');
-        if (!isset($item['folder']) || !is_string($item['id'] ?? null) || $item['id'] === '') {
-            throw new RuntimeException('The configured SharePoint root is not a folder.', 503);
+        $created = 0;
+        try {
+            $response = $this->graph('GET', $path . '?$select=id,name,folder');
+            if ($createMissingRoot && $folder !== '' && $response['status'] === 404) {
+                // Site and library ownership have already been verified. Never create
+                // anything on a failed site/library lookup, or on 403/429/5xx.
+                $item = $this->provisionConfiguredRoot($created);
+            } else {
+                $item = $this->decode($response, 'SharePoint root folder lookup');
+            }
+            if (!is_array($item['folder'] ?? null) || !is_string($item['id'] ?? null) || $item['id'] === '') {
+                throw new RuntimeException('The configured SharePoint root is not a folder.', 409);
+            }
+            $this->itemPath($this->driveId(), $item['id']);
+        } catch (Throwable $error) {
+            if ($createMissingRoot) throw self::writeProbeFailure('root', $error);
+            throw $error;
         }
-        return ['site_verified' => true, 'library_verified' => true, 'folder_verified' => true, 'folder_id' => $item['id'], 'library_name' => (string) ($found['name'] ?? '')];
+        $result = ['site_verified' => true, 'library_verified' => true, 'folder_verified' => true, 'folder_id' => $item['id'], 'library_name' => (string) ($found['name'] ?? '')];
+        if ($createMissingRoot) $result['root_folders_created'] = $created;
+        return $result;
+    }
+
+    /** Provision exactly the server-configured path, one segment at a time. */
+    private function provisionConfiguredRoot(int &$created): array
+    {
+        $item = $this->decode($this->graph('GET', $this->drivePath() . '/root?$select=id,name,folder'), 'SharePoint library root lookup');
+        if (!is_array($item['folder'] ?? null)) throw new RuntimeException('The configured SharePoint root is not a folder.', 409);
+        $id = (string) ($item['id'] ?? '');
+        foreach (explode('/', $this->config['root_folder']) as $segment) {
+            $parent = $this->itemPath($this->driveId(), $id);
+            $lookup = $parent . ':/' . self::encodePath($segment) . '?$select=id,name,folder';
+            $response = $this->graph('GET', $lookup);
+            if ($response['status'] === 404) {
+                $response = $this->graph('POST', $parent . '/children', json_encode([
+                    'name' => $segment, 'folder' => (object) [], '@microsoft.graph.conflictBehavior' => 'fail',
+                ], JSON_THROW_ON_ERROR));
+                if ($response['status'] === 409) {
+                    // Another connection test may have created it. Re-read; never rename or replace.
+                    $response = $this->graph('GET', $lookup);
+                } else {
+                    $item = $this->decode($response, 'SharePoint root folder creation');
+                    if ($response['status'] !== 201) throw new RuntimeException('SharePoint did not confirm a newly created root folder.', 503);
+                    ++$created;
+                }
+            }
+            $item = $this->decode($response, 'SharePoint root folder lookup');
+            if (!is_array($item['folder'] ?? null) || !is_string($item['name'] ?? null) || strcasecmp($item['name'], $segment) !== 0) {
+                throw new RuntimeException('SharePoint path conflicts with a non-folder item.', 409);
+            }
+            $id = (string) ($item['id'] ?? '');
+            $this->itemPath($this->driveId(), $id);
+        }
+        return $item;
     }
 
     /** Only accept well-formed HTTPS endpoints returned by authenticated Graph calls. */
@@ -471,13 +520,13 @@ final class SharePointStorageClient
     /** Convert known probe failures to safe, actionable diagnostics. */
     private static function writeProbeFailure(string $stage, Throwable $error, ?string $testFilename = null): SharePointWriteProbeException
     {
-        $labels = ['connection'=>'site/library verification','upload'=>'test upload','metadata'=>'test metadata verification','download'=>'test download','integrity'=>'test file integrity','cleanup'=>'test cleanup'];
+        $labels = ['connection'=>'site/library verification','root'=>'configured root folder verification or creation','upload'=>'test upload','metadata'=>'test metadata verification','download'=>'test download','integrity'=>'test file integrity','cleanup'=>'test cleanup'];
         $status = (int) $error->getCode();
         if ($status < 400 || $status > 599) $status = 503;
         $raw = $error->getMessage();
         $remoteStatus = null;
         // Only a status embedded in our own fixed Graph error format is accepted.
-        if (preg_match('/^(?:SharePoint (?:test upload|test metadata|test file download|site lookup|library lookup|root folder lookup)|Microsoft authentication) failed \(HTTP ([45][0-9]{2})\)\./D', $raw, $match)) $remoteStatus = $status = (int) $match[1];
+        if (preg_match('/^(?:SharePoint (?:test upload|test metadata|test file download|site lookup|library lookup|library root lookup|root folder lookup|root folder creation)|Microsoft authentication) failed \(HTTP ([45][0-9]{2})\)\./D', $raw, $match)) $remoteStatus = $status = (int) $match[1];
         $detail = match ($status) {
             401 => ' Check the application credentials or download authorization.',
             403 => ' Check that Sites.Selected has admin consent and the application has write access to this specific site.',
@@ -501,6 +550,9 @@ final class SharePointStorageClient
             'Test upload returned unexpected item metadata.' => ' Microsoft returned unexpected item metadata.',
             'Configured library was not found on the selected SharePoint site.' => ' The configured library was not found.',
             'Invalid Graph pagination link.' => ' Invalid Graph pagination link.',
+            'The configured SharePoint root is not a folder.' => ' The configured path must point to a folder, not a file.',
+            'SharePoint path conflicts with a non-folder item.' => ' A configured folder name conflicts with an existing item. Nothing was overwritten.',
+            'SharePoint did not confirm a newly created root folder.' => ' Microsoft did not confirm folder creation. Retry to resolve the existing path.',
             'No safe cleanup ETag returned.' => ' No safe cleanup ETag was returned.',
         ];
         if (isset($known[$raw])) $detail .= $known[$raw];
@@ -522,7 +574,8 @@ final class SharePointStorageClient
     /** Explicit opt-in write/read/delete test. Never touches a real document. */
     public function checkWriteRoundTrip(): array
     {
-        try { $connection = $this->checkConnection(); }
+        try { $connection = $this->checkConnection(true); }
+        catch (SharePointWriteProbeException $error) { throw $error; }
         catch (Throwable $error) { throw self::writeProbeFailure('connection', $error); }
         $filename = 'storage-connection-test-' . bin2hex(random_bytes(16)) . '.txt';
         $content = 'SharePoint connectivity test ' . bin2hex(random_bytes(32)) . "\n";
