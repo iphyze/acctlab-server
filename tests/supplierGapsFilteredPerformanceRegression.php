@@ -30,8 +30,8 @@ $checks['linked_payment_fields_are_preserved'] = str_contains($route, "payment['
     && str_contains($route, "payment['payment_processing_reference']")
     && str_contains($route, "payment['payment_operation_status']")
     && str_contains($route, "payment['payment_completion_mode']");
-$checks['exception_removal_guard_is_preserved'] = str_contains($route, "payment_operation_status'] ?? '') === 'Completed With Exceptions'")
-    && str_contains($route, "payment['payment_artifact_removable']");
+$checks['linked_removal_is_allowed_and_archived_rows_excluded'] = str_contains($route, "payment['payment_artifact_removable'] = true")
+    && str_contains($route, 'NOT EXISTS (SELECT 1 FROM gaps_schedule_archive');
 $checks['schedule_ids_focus_filter_is_preserved'] = str_contains($route, "schedule_ids")
     && str_contains($route, 'A maximum of 100 GAPS schedule records can be filtered at once.');
 $checks['no_schema_change_in_read_optimization'] = !preg_match('/CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE/i', $route);

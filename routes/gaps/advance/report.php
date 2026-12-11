@@ -31,7 +31,7 @@ try {
             DATE_FORMAT(payment_date, '%b') AS label,
             SUM(payment_amount) AS total
         FROM advance_payment_schedule_tab
-        WHERE YEAR(payment_date) = ?
+        WHERE NOT EXISTS (SELECT 1 FROM gaps_schedule_archive ga WHERE ga.schedule_kind = 'advance' AND ga.schedule_id = advance_payment_schedule_tab.id) AND YEAR(payment_date) = ?
         GROUP BY MONTH(payment_date)
         ORDER BY MONTH(payment_date) ASC
     ";

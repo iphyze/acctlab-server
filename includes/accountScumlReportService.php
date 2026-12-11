@@ -85,7 +85,7 @@ function accountScumlFetchData(mysqli $conn, string $periodFrom, string $periodT
                 payment_amount,
                 batch
             FROM advance_payment_schedule_tab
-            WHERE payment_date BETWEEN ? AND ?
+            WHERE NOT EXISTS (SELECT 1 FROM gaps_schedule_archive ga WHERE ga.schedule_kind = 'advance' AND ga.schedule_id = advance_payment_schedule_tab.id) AND payment_date BETWEEN ? AND ?
             ORDER BY payment_date DESC
         ", $periodFrom, $periodTo),
         'fx_instruction_letter' => accountScumlFetchRows($conn, "
@@ -123,7 +123,7 @@ function accountScumlFetchData(mysqli $conn, string $periodFrom, string $periodT
                 payment_amount,
                 batch
             FROM other_payment_schedule
-            WHERE payment_date BETWEEN ? AND ?
+            WHERE NOT EXISTS (SELECT 1 FROM gaps_schedule_archive ga WHERE ga.schedule_kind = 'expense' AND ga.schedule_id = other_payment_schedule.id) AND payment_date BETWEEN ? AND ?
             ORDER BY payment_date DESC
         ", $periodFrom, $periodTo),
         'payment_schedule' => accountScumlFetchRows($conn, "
@@ -135,7 +135,7 @@ function accountScumlFetchData(mysqli $conn, string $periodFrom, string $periodT
                 payment_amount,
                 batch
             FROM payment_schedule_tab
-            WHERE payment_date BETWEEN ? AND ?
+            WHERE NOT EXISTS (SELECT 1 FROM gaps_schedule_archive ga WHERE ga.schedule_kind = 'supplier' AND ga.schedule_id = payment_schedule_tab.id) AND payment_date BETWEEN ? AND ?
             ORDER BY payment_date DESC
         ", $periodFrom, $periodTo),
         'union_payment_schedule' => accountScumlFetchRows($conn, "

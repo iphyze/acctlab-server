@@ -27,7 +27,7 @@
 
         $paymentId = $_GET['params'];
 
-        $check = $conn->prepare("SELECT * FROM advance_payment_schedule_tab WHERE id = ? && userId = ?");
+        $check = $conn->prepare("SELECT * FROM advance_payment_schedule_tab WHERE NOT EXISTS (SELECT 1 FROM gaps_schedule_archive ga WHERE ga.schedule_kind = 'advance' AND ga.schedule_id = advance_payment_schedule_tab.id) AND id = ? && userId = ?");
 
         if(!$check){
             throw new Exception("Failed to prepare statemeent", 400);

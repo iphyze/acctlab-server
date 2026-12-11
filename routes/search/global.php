@@ -222,7 +222,7 @@ try {
                 'sql' => "SELECT id, suppliers_name AS title, CONCAT_WS(' • ', NULLIF(invoice_numbers,''), NULLIF(po_numbers,''), NULLIF(payment_date,'')) AS subtitle,
                                  'Scheduled' AS status, payment_amount AS amount, 'NGN' AS currency, COALESCE(NULLIF(invoice_numbers,''), NULLIF(po_numbers,''), suppliers_name) AS search_value
                           FROM payment_schedule_tab
-                          WHERE YEAR(payment_date) = ? AND (suppliers_name LIKE ? OR invoice_numbers LIKE ? OR po_numbers LIKE ? OR account_number LIKE ? OR bank_name LIKE ? OR remark LIKE ?)
+                          WHERE NOT EXISTS (SELECT 1 FROM gaps_schedule_archive ga WHERE ga.schedule_kind = 'supplier' AND ga.schedule_id = payment_schedule_tab.id) AND YEAR(payment_date) = ? AND (suppliers_name LIKE ? OR invoice_numbers LIKE ? OR po_numbers LIKE ? OR account_number LIKE ? OR bank_name LIKE ? OR remark LIKE ?)
                           ORDER BY created_at DESC LIMIT 5",
                 'types' => 'issssss', 'params' => [$accountingYear, $like, $like, $like, $like, $like, $like],
             ],
@@ -232,7 +232,7 @@ try {
                 'sql' => "SELECT id, suppliers_name AS title, CONCAT_WS(' • ', NULLIF(po_numbers,''), NULLIF(payment_date,''), CONCAT('Batch ', batch)) AS subtitle,
                                  'Scheduled' AS status, payment_amount AS amount, 'NGN' AS currency, COALESCE(NULLIF(po_numbers,''), suppliers_name) AS search_value
                           FROM advance_payment_schedule_tab
-                          WHERE YEAR(payment_date) = ? AND (suppliers_name LIKE ? OR po_numbers LIKE ? OR account_number LIKE ? OR bank_name LIKE ? OR remark LIKE ?)
+                          WHERE NOT EXISTS (SELECT 1 FROM gaps_schedule_archive ga WHERE ga.schedule_kind = 'advance' AND ga.schedule_id = advance_payment_schedule_tab.id) AND YEAR(payment_date) = ? AND (suppliers_name LIKE ? OR po_numbers LIKE ? OR account_number LIKE ? OR bank_name LIKE ? OR remark LIKE ?)
                           ORDER BY created_at DESC LIMIT 5",
                 'types' => 'isssss', 'params' => [$accountingYear, $like, $like, $like, $like, $like],
             ],
@@ -242,7 +242,7 @@ try {
                 'sql' => "SELECT id, suppliers_name AS title, CONCAT_WS(' • ', NULLIF(invoice_numbers,''), NULLIF(payment_date,''), CONCAT('Batch ', batch)) AS subtitle,
                                  'Scheduled' AS status, payment_amount AS amount, 'NGN' AS currency, COALESCE(NULLIF(invoice_numbers,''), suppliers_name) AS search_value
                           FROM other_payment_schedule
-                          WHERE YEAR(payment_date) = ? AND (suppliers_name LIKE ? OR invoice_numbers LIKE ? OR account_number LIKE ? OR bank_name LIKE ? OR remark LIKE ?)
+                          WHERE NOT EXISTS (SELECT 1 FROM gaps_schedule_archive ga WHERE ga.schedule_kind = 'expense' AND ga.schedule_id = other_payment_schedule.id) AND YEAR(payment_date) = ? AND (suppliers_name LIKE ? OR invoice_numbers LIKE ? OR account_number LIKE ? OR bank_name LIKE ? OR remark LIKE ?)
                           ORDER BY created_at DESC LIMIT 5",
                 'types' => 'isssss', 'params' => [$accountingYear, $like, $like, $like, $like, $like],
             ],

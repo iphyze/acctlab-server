@@ -64,6 +64,11 @@ try {
     $table = $definition['table'];
     $amount = "CAST(REPLACE(COALESCE({$definition['amount']}, '0'), ',', '') AS DECIMAL(20,2))";
     $where = ['1=1'];
+    if ($definition['kind'] === 'schedule') {
+        // The source is selected exclusively from the static allowlist above.
+        $scheduleKind = substr($source, strlen('gaps-'));
+        $where[] = "NOT EXISTS (SELECT 1 FROM gaps_schedule_archive ga WHERE ga.schedule_kind = '{$scheduleKind}' AND ga.schedule_id = {$table}.id)";
+    }
     $params = [];
     $types = '';
 

@@ -3,6 +3,7 @@
 require 'vendor/autoload.php';
 require_once 'includes/connection.php';
 require_once 'includes/authMiddleware.php';
+require_once 'includes/gapsScheduleCorrectionService.php';
 
 header('Content-Type: application/json');
 
@@ -47,6 +48,7 @@ try {
 
     // Build base query and filter parameters
     $baseQuery = "FROM other_payment_schedule WHERE 1=1";
+    $baseQuery .= " AND NOT EXISTS (SELECT 1 FROM gaps_schedule_archive ga WHERE ga.schedule_kind = 'expense' AND ga.schedule_id = other_payment_schedule.id)";
     $params = [];
     $types = "";
 
@@ -116,6 +118,7 @@ try {
     $result = $getStmt->get_result();
     $payments = $result->fetch_all(MYSQLI_ASSOC);
     $getStmt->close();
+    $payments = gapsCorrectionEnrichPage($conn, 'expense', $payments);
 
     http_response_code(200);
     echo json_encode([

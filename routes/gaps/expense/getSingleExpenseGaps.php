@@ -50,6 +50,7 @@ try {
 
     // Build base query and filter parameters
     $baseQuery = "FROM other_payment_schedule WHERE 1=1";
+    $baseQuery .= " AND NOT EXISTS (SELECT 1 FROM gaps_schedule_archive ga WHERE ga.schedule_kind = 'expense' AND ga.schedule_id = other_payment_schedule.id)";
     $params = [];
     $types = "";
 

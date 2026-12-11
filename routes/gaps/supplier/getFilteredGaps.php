@@ -3,6 +3,7 @@
 require 'vendor/autoload.php';
 require_once 'includes/connection.php';
 require_once 'includes/authMiddleware.php';
+require_once 'includes/gapsScheduleCorrectionService.php';
 require_once 'includes/accountPaymentStorageRuntimeSupportService.php';
 
 header('Content-Type: application/json');
@@ -76,15 +77,8 @@ function supplierGapsFetchPaymentLinks(mysqli $conn, array $scheduleIds): array
             $displayByScheduleId[$artifactId] = $row;
         }
 
-        // Preserve the existing exception-removal rule across all active links.
-        if ((string) ($row['artifact_status'] ?? '') !== 'Active') {
-            continue;
-        }
-
-        $isRemovable = (string) ($row['payment_operation_status'] ?? '') === 'Completed With Exceptions';
-        $removableByScheduleId[$artifactId] = array_key_exists($artifactId, $removableByScheduleId)
-            ? $removableByScheduleId[$artifactId] && $isRemovable
-            : $isRemovable;
+        // Every active schedule is now removable; authorization is checked at mutation time.
+        $removableByScheduleId[$artifactId] = true;
     }
 
     return [
@@ -144,6 +138,7 @@ try {
     // Keep the count and page query on payment_schedule_tab only. Payment
     // operation metadata is enriched after pagination for the visible rows.
     $baseQuery = "FROM payment_schedule_tab ps WHERE 1=1";
+    $baseQuery .= " AND NOT EXISTS (SELECT 1 FROM gaps_schedule_archive ga WHERE ga.schedule_kind = 'supplier' AND ga.schedule_id = ps.id)";
     $params = [];
     $types = "";
 
@@ -245,9 +240,10 @@ try {
         $payment['payment_processing_reference'] = $link['payment_processing_reference'] ?? null;
         $payment['payment_operation_status'] = $link['payment_operation_status'] ?? null;
         $payment['payment_completion_mode'] = $link['payment_completion_mode'] ?? null;
-        $payment['payment_artifact_removable'] = $link === null || !empty($removableLinks[$scheduleId]);
+        $payment['payment_artifact_removable'] = true;
     }
     unset($payment);
+    $payments = gapsCorrectionEnrichPage($conn, 'supplier', $payments, false);
 
     http_response_code(200);
     echo json_encode([

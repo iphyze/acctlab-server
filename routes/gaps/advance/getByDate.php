@@ -33,7 +33,7 @@ try {
     }
 
     // Query
-    $get = $conn->prepare("SELECT * FROM advance_payment_schedule_tab WHERE DATE(payment_date) = ? ORDER BY created_at DESC");
+    $get = $conn->prepare("SELECT * FROM advance_payment_schedule_tab WHERE NOT EXISTS (SELECT 1 FROM gaps_schedule_archive ga WHERE ga.schedule_kind = 'advance' AND ga.schedule_id = advance_payment_schedule_tab.id) AND DATE(payment_date) = ? ORDER BY created_at DESC");
 
     if (!$get) {
         throw new Exception("Failed to prepare statement: " . $conn->error, 500);
